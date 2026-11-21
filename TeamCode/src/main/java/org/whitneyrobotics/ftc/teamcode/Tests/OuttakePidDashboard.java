@@ -8,6 +8,7 @@ import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.PIDFCoefficients;
+import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.hardware.VoltageSensor;
 import org.firstinspires.ftc.robotcore.internal.system.AppUtil;
 
@@ -24,9 +25,12 @@ public class OuttakePidDashboard extends OpMode {
     public static volatile double ticksPerRev = 28;
     public static volatile boolean enabled = false;
     public static volatile double intakePower = 0;
+    public static volatile boolean gateExtended = false;
 
     private DcMotorEx motor;
     private DcMotor intake;
+    private Servo outtakeServo;
+    private boolean appliedGateExtended;
     private VoltageSensor battery;
     private PIDFCoefficients original;
     private double appliedP, appliedI, appliedD, appliedF;
@@ -44,6 +48,9 @@ public class OuttakePidDashboard extends OpMode {
         kP = 100; kI = 0.3; kD = 0; kF = 18;
         motor = hardwareMap.get(DcMotorEx.class, "outtake");
         intake = hardwareMap.get(DcMotor.class, "intake");
+        outtakeServo = hardwareMap.get(Servo.class, "outtakeServo");
+        gateExtended = appliedGateExtended = false;
+        outtakeServo.setPosition(0);
         intake.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
         intake.setPower(0);
         motor.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
@@ -66,7 +73,7 @@ public class OuttakePidDashboard extends OpMode {
             if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create data directory");
             File file = File.createTempFile("outtake-pidf-", ".csv", dir);
             log = new BufferedWriter(new FileWriter(file));
-            log.write("time_seconds,enabled,target_rpm,actual_rpm,target_ticks_per_second,actual_ticks_per_second,encoder_ticks,ticks_per_rev,kP,kI,kD,kF,intake_power,battery_volts\n");
+            log.write("time_seconds,enabled,target_rpm,actual_rpm,target_ticks_per_second,actual_ticks_per_second,encoder_ticks,ticks_per_rev,kP,kI,kD,kF,intake_power,battery_volts,gate_extended\n");
             logStatus = file.getAbsolutePath();
         } catch (IOException e) {
             logStatus = "Log error: " + e.getMessage();
@@ -97,6 +104,11 @@ public class OuttakePidDashboard extends OpMode {
         else motor.setPower(0);
         double intakeCommand = Double.isFinite(intakePower) ? Math.max(0, Math.min(1, intakePower)) : 0;
         intake.setPower(intakeCommand);
+        boolean extendGate = gateExtended;
+        if (extendGate != appliedGateExtended) {
+            outtakeServo.setPosition(extendGate ? 1 : 0);
+            appliedGateExtended = extendGate;
+        }
         double time = getRuntime();
         if (time >= nextVoltageSample) {
             try { voltage = battery == null ? Double.NaN : battery.getVoltage(); }
@@ -115,12 +127,13 @@ public class OuttakePidDashboard extends OpMode {
             telemetry.addData("Ticks per revolution", ticks);
             telemetry.addData("Intake power", intakeCommand);
             telemetry.addData("Battery volts", voltage);
+            telemetry.addData("Gate Extended", appliedGateExtended ? 1 : 0);
             telemetry.addData("Status", status);
             telemetry.addData("Log", logStatus);
             telemetry.update();
             if (log != null) {
                 try {
-                    log.write(time + "," + enabled + "," + (enabled ? target : 0) + "," + actualRpm + "," + command + "," + velocity + "," + position + "," + ticks + "," + appliedP + "," + appliedI + "," + appliedD + "," + appliedF + "," + intakeCommand + "," + voltage + "\n");
+                    log.write(time + "," + enabled + "," + (enabled ? target : 0) + "," + actualRpm + "," + command + "," + velocity + "," + position + "," + ticks + "," + appliedP + "," + appliedI + "," + appliedD + "," + appliedF + "," + intakeCommand + "," + voltage + "," + appliedGateExtended + "\n");
                     if (time >= nextFlush) { log.flush(); nextFlush = time + 1; }
                 } catch (IOException e) {
                     logStatus = "Log error: " + e.getMessage();
@@ -143,6 +156,8 @@ public class OuttakePidDashboard extends OpMode {
                 catch (RuntimeException ignored) { }
             }
         }
+        gateExtended = false;
+        if (outtakeServo != null) outtakeServo.setPosition(0);
         closeLog();
     }
 

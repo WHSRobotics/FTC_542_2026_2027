@@ -10,7 +10,7 @@ import java.util.ArrayList;
 import java.util.Map;
 import java.util.function.DoublePredicate;
 @Config
-public class Outtake {
+public class    Outtake {
     public DcMotorEx outtake;
     boolean staticVel;
     double totalTicks, rWheel, rNectar, rPollen, mNectar, mPollen, r, m, h0, hF, launchAngle;

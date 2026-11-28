@@ -38,6 +38,30 @@ public class RumbleEffects {
             .addStep(1,1,2000)
             .build();
 
+    /** Length of one {@link #shotRange} pattern; resend it this often to keep it going. */
+    public static final int SHOT_RANGE_PATTERN_MS = 500;
+
+    /**
+     * Hot/warm/cold "in shooting range" buzz. heat 1 = cold (short light tick), 2 = warm (half-on pulse),
+     * 3 = hot (steady). strength scales everything, 0 to 1.
+     */
+    public static Gamepad.RumbleEffect shotRange(int heat, double strength) {
+        Gamepad.RumbleEffect.Builder builder = new Gamepad.RumbleEffect.Builder();
+        switch (heat) {
+            case 3:
+                // Slightly longer than the resend period so a steady buzz has no gaps.
+                builder.addStep(strength, strength, SHOT_RANGE_PATTERN_MS + 100);
+                break;
+            case 2:
+                builder.addStep(strength * 0.66, strength * 0.66, 250).addStep(0, 0, 250);
+                break;
+            default:
+                builder.addStep(strength * 0.33, strength * 0.33, 120).addStep(0, 0, SHOT_RANGE_PATTERN_MS - 120);
+                break;
+        }
+        return builder.build();
+    }
+
     @RequiresApi(api = Build.VERSION_CODES.N)
     public void doStuff() {
         WHSRobotData.heading = 2;

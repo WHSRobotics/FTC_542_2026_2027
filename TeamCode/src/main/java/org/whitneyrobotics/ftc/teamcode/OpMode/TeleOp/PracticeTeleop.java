@@ -9,25 +9,23 @@ import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
+import com.qualcomm.robotcore.hardware.Gamepad;
 import com.qualcomm.robotcore.hardware.PIDFCoefficients;
 import com.qualcomm.robotcore.hardware.Servo;
 
 import org.firstinspires.ftc.robotcore.external.Telemetry;
-
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
+import org.whitneyrobotics.ftc.teamcode.OpMode.Autonomous.PracticeAuto;
+import org.whitneyrobotics.ftc.teamcode.pedro.Constants;
 
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import org.whitneyrobotics.ftc.teamcode.OpMode.Autonomous.PracticeAuto;
-import org.whitneyrobotics.ftc.teamcode.pedro.Constants;
 
 @TeleOp(name = "Practice Teleop")
 public class PracticeTeleop extends OpMode {
     // Tuned with OuttakePidDashboard.
     private static final PIDFCoefficients OUTTAKE_PIDF = new PIDFCoefficients(60, 0.04, 0, 14.4);
-    private static final double OUTTAKE_DEFAULT_RPM = 2750;
-    private static final double OUTTAKE_RPM_STEP = 20;
     private static final double OUTTAKE_TICKS_PER_REV = 28;
     private static final double OUTTAKE_TOLERANCE_RPM = 75;
     private static final double OUTTAKE_STABLE_SECONDS = 0.3;
@@ -36,18 +34,17 @@ public class PracticeTeleop extends OpMode {
     private static final double GATE_CLOSED = 0;
     private static final double GATE_OPEN = 1;
 
-    private static final double INTAKE_POWER = 0.7;
-    private static final double FEED_POWER = 0.45;
-    private static final double FEED_SECONDS = 3;
     private static final double TRIGGER_THRESHOLD = 0.1;
-    private static final double SLOW_MODE_SCALE = 0.5;
     private static final double DRIVE_OVERRIDE_DEADBAND = 0.05;
 
     // Centers of the two shooting zones, in Pedro field inches.
     private static final double[][] SHOOT_TARGETS = {{58, 61}, {58, 87}};
     private static final double AIM_KP = 1.2;
-    private static final double AIM_MAX_TURN = 0.6;
     private static final double AIM_TOLERANCE_RADIANS = Math.toRadians(2);
+
+    // Position hold while feeding: power per inch / per radian of error, capped by the brake power setting.
+    private static final double HOLD_KP_TRANSLATION = 0.08;
+    private static final double HOLD_KP_HEADING = 1.5;
 
     // Pinpoint integrates on its own; when nothing needs the pose we only read it this often.
     private static final double IDLE_POSE_READ_SECONDS = 0.1;
@@ -56,7 +53,79 @@ public class PracticeTeleop extends OpMode {
     private static final String GREEN = "#4CAF50", YELLOW = "#FFC107", RED = "#F44336",
             BLUE = "#42A5F5", ORANGE = "#FF9800", GRAY = "#9E9E9E", WHITE = "#FFFFFF";
 
+    /** One adjustable menu value. Static so tweaks survive OpMode restarts until the app restarts. */
+    private static final class Setting {
+        final String name, unit;
+        final double defaultValue, min, max, step;
+        double value;
+
+        Setting(String name, String unit, double defaultValue, double min, double max, double step) {
+            this.name = name;
+            this.unit = unit;
+            this.defaultValue = defaultValue;
+            this.min = min;
+            this.max = max;
+            this.step = step;
+            this.value = defaultValue;
+        }
+
+        void adjust(int direction) {
+            // Round to the step so repeated float adds don't drift (0.45 + 0.05 stays 0.5).
+            double next = Math.round((value + direction * step) / step) * step;
+            value = Math.max(min, Math.min(max, next));
+        }
+
+        String display() {
+            String number = step >= 1 ? String.valueOf(Math.round(value)) : String.format("%.2f", value);
+            return number + unit;
+        }
+    }
+
+    private static final Setting SLOW_PERCENT = new Setting("Slow mode speed", "%", 50, 10, 100, 5);
+    private static final Setting BRAKE_POWER = new Setting("Brake hold power", "", 0.3, 0, 1, 0.05);
+    private static final Setting AIM_SPEED = new Setting("Auto-aim speed", "", 0.6, 0.1, 1, 0.05);
+    private static final Setting INTAKE_POWER = new Setting("Intake power", "", 0.7, 0, 1, 0.05);
+    private static final Setting FEED_POWER = new Setting("Feed power", "", 0.45, 0, 1, 0.05);
+    private static final Setting FEED_SECONDS = new Setting("Feed time", " s", 3, 0.5, 10, 0.5);
+    private static final Setting OUTTAKE_RPM = new Setting("Outtake RPM", "", 2750, 0, 6000, 20);
+    private static final Setting[] SETTINGS = {
+            SLOW_PERCENT, BRAKE_POWER, AIM_SPEED, INTAKE_POWER, FEED_POWER, FEED_SECONDS, OUTTAKE_RPM};
+    private static final String[] ACTIONS = {"Reset pose to auto end", "Restore defaults"};
+    private static final int MENU_SIZE = SETTINGS.length + ACTIONS.length;
+
     private enum ShotState { IDLE, SPINNING_UP, FEEDING }
+
+    private enum Button { A, B, X, Y, LEFT_BUMPER, RIGHT_BUMPER, BACK, GUIDE, DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT, LEFT_TRIGGER }
+
+    /** Edge detection for one controller. */
+    private static final class Pad {
+        private final boolean[] now = new boolean[Button.values().length];
+        private final boolean[] before = new boolean[now.length];
+
+        void update(Gamepad gamepad) {
+            System.arraycopy(now, 0, before, 0, now.length);
+            now[Button.A.ordinal()] = gamepad.a;
+            now[Button.B.ordinal()] = gamepad.b;
+            now[Button.X.ordinal()] = gamepad.x;
+            now[Button.Y.ordinal()] = gamepad.y;
+            now[Button.LEFT_BUMPER.ordinal()] = gamepad.left_bumper;
+            now[Button.RIGHT_BUMPER.ordinal()] = gamepad.right_bumper;
+            now[Button.BACK.ordinal()] = gamepad.back;
+            now[Button.GUIDE.ordinal()] = gamepad.guide;
+            now[Button.DPAD_UP.ordinal()] = gamepad.dpad_up;
+            now[Button.DPAD_DOWN.ordinal()] = gamepad.dpad_down;
+            now[Button.DPAD_LEFT.ordinal()] = gamepad.dpad_left;
+            now[Button.DPAD_RIGHT.ordinal()] = gamepad.dpad_right;
+            now[Button.LEFT_TRIGGER.ordinal()] = gamepad.left_trigger > TRIGGER_THRESHOLD;
+        }
+
+        boolean held(Button button) { return now[button.ordinal()]; }
+        boolean pressed(Button button) { return now[button.ordinal()] && !before[button.ordinal()]; }
+        boolean released(Button button) { return !now[button.ordinal()] && before[button.ordinal()]; }
+    }
+
+    // Driver 1 has everything; driver 2 mirrors every non-drive control plus the menu.
+    private final Pad driver = new Pad(), operator = new Pad();
 
     private DcMotorEx fL, bL, fR, bR, outtake;
     private DcMotor intake;
@@ -66,18 +135,22 @@ public class PracticeTeleop extends OpMode {
     private ShotState shotState = ShotState.IDLE;
     private double stableSince = Double.NaN;
     private double feedStartedAt;
+    private Pose holdPose;
     private boolean outtakeEnabled;
     private boolean gateOpen;
-    private boolean intakeToggled, lastIntakeTrigger;
-    private boolean lastY, lastB, lastA, lastX, lastRightBumper, lastLeftBumper;
-    private double outtakeTargetRpm = OUTTAKE_DEFAULT_RPM;
+    private boolean intakeToggled;
     private PinpointLocalizer localizer;
     private GoBildaPinpointDriver pinpoint;
     private boolean aiming;
     private boolean fieldCentric;
     private double fieldZeroHeading;
-    private boolean lastBack, backComboUsed;
+    private boolean backComboUsed;
     private double[] aimTarget;
+
+    private boolean menuOpen;
+    private int menuIndex;
+    private String menuMessage = "";
+
     private List<LynxModule> hubs;
     // Each motor write is a separate hub command, so skip writes that wouldn't change anything.
     private final Map<DcMotor, Double> lastPowers = new HashMap<>();
@@ -143,8 +216,10 @@ public class PracticeTeleop extends OpMode {
         lastLoopTime = now;
         double outtakeRpm = outtake.getVelocity() * 60 / OUTTAKE_TICKS_PER_REV;
 
-        boolean x = gamepad1.x;
-        if (fieldCentric || aiming || (x && !lastX) || now >= nextPoseRead) {
+        driver.update(gamepad1);
+        operator.update(gamepad2);
+        boolean aimPressed = driver.pressed(Button.X);
+        if (fieldCentric || aiming || shotState != ShotState.IDLE || aimPressed || now >= nextPoseRead) {
             localizer.update();
             pose = localizer.pose();
             nextPoseRead = now + IDLE_POSE_READ_SECONDS;
@@ -152,86 +227,136 @@ public class PracticeTeleop extends OpMode {
         boolean poseValid = pinpoint.getDeviceStatus() == GoBildaPinpointDriver.DeviceStatus.READY
                 && Double.isFinite(pose.x()) && Double.isFinite(pose.y()) && Double.isFinite(pose.heading());
 
-        if (x && !lastX && poseValid) {
+        // Drive-only controls stay on driver 1: auto-aim, field-centric toggle and re-zero.
+        if (aimPressed && poseValid) {
             aimTarget = closestTarget(pose);
             aiming = true;
         }
-        lastX = x;
         if (!poseValid) aiming = false;
-
-        boolean y = gamepad1.y, b = gamepad1.b, a = gamepad1.a, rightBumper = gamepad1.right_bumper;
-        boolean back = gamepad1.back, leftBumper = gamepad1.left_bumper;
-        // Back+bumpers trim outtake speed; they don't toggle the gate or slow mode.
-        if (back && rightBumper && !lastRightBumper) {
-            outtakeTargetRpm += OUTTAKE_RPM_STEP;
-            backComboUsed = true;
-        }
-        if (back && leftBumper && !lastLeftBumper) {
-            outtakeTargetRpm = Math.max(0, outtakeTargetRpm - OUTTAKE_RPM_STEP);
-            backComboUsed = true;
-        }
-        // Back+A re-zeroes field-centric; back alone (on release) toggles drive mode.
-        if (back && a && !lastA) {
+        boolean back = driver.held(Button.BACK);
+        if (back && driver.pressed(Button.A)) {
             if (poseValid) fieldZeroHeading = pose.heading();
             backComboUsed = true;
         }
-        if (!back && lastBack) {
+        if (back && (driver.pressed(Button.LEFT_BUMPER) || driver.pressed(Button.RIGHT_BUMPER))) backComboUsed = true;
+        // Back alone (on release) toggles drive mode.
+        if (driver.released(Button.BACK)) {
             if (!backComboUsed) fieldCentric = !fieldCentric;
             backComboUsed = false;
         }
-        lastBack = back;
-        if (y && !lastY) outtakeEnabled = !outtakeEnabled;
-        if (b && !lastB && shotState == ShotState.IDLE) startShot();
-        if (a && !lastA && !back && shotState != ShotState.IDLE) endShot();
-        if (rightBumper && !lastRightBumper && !back && shotState == ShotState.IDLE) setGate(!gateOpen);
-        lastY = y;
-        lastB = b;
-        lastA = a;
-        lastRightBumper = rightBumper;
-        lastLeftBumper = leftBumper;
 
-        updateShot(now, outtakeRpm);
+        for (Pad pad : new Pad[]{driver, operator}) {
+            updateMenu(pad);
+            updateMechanismControls(pad);
+        }
 
-        boolean intakeTrigger = gamepad1.left_trigger > TRIGGER_THRESHOLD;
-        if (intakeTrigger && !lastIntakeTrigger) intakeToggled = !intakeToggled;
-        lastIntakeTrigger = intakeTrigger;
-        double intakePower = shotState == ShotState.FEEDING ? FEED_POWER : intakeToggled ? INTAKE_POWER : 0;
+        updateShot(now, outtakeRpm, poseValid);
+
+        double intakePower = shotState == ShotState.FEEDING ? FEED_POWER.value
+                : intakeToggled ? INTAKE_POWER.value : 0;
         setPower(intake, intakePower);
 
         boolean outtakeOn = outtakeEnabled || shotState != ShotState.IDLE;
-        double outtakeCommand = outtakeOn ? outtakeTargetRpm * OUTTAKE_TICKS_PER_REV / 60 : 0;
+        double outtakeCommand = outtakeOn ? OUTTAKE_RPM.value * OUTTAKE_TICKS_PER_REV / 60 : 0;
         if (outtakeCommand != lastOuttakeCommand) {
             if (outtakeOn) outtake.setVelocity(outtakeCommand);
             else outtake.setPower(0);
             lastOuttakeCommand = outtakeCommand;
         }
 
-        boolean braking = drive(shotState == ShotState.FEEDING, pose, poseValid);
+        String braking = drive(shotState == ShotState.FEEDING, poseValid);
 
-        boolean outtakeAtSpeed = outtakeOn && Math.abs(outtakeRpm - outtakeTargetRpm) <= OUTTAKE_TOLERANCE_RPM;
-        boolean slowMode = gamepad1.left_bumper && !gamepad1.back;
-        boolean pinpointReady = pinpoint.getDeviceStatus() == GoBildaPinpointDriver.DeviceStatus.READY;
+        boolean outtakeAtSpeed = outtakeOn && Math.abs(outtakeRpm - OUTTAKE_RPM.value) <= OUTTAKE_TOLERANCE_RPM;
+        if (menuOpen) addMenuTelemetry();
         telemetry.addData("Loop time", color(Math.round(loopMs * 10) / 10.0 + " ms",
                 loopMs < 10 ? GREEN : loopMs < 20 ? YELLOW : RED));
         telemetry.addData("Shot", color(shotState.toString(),
                 shotState == ShotState.FEEDING ? GREEN : shotState == ShotState.SPINNING_UP ? YELLOW : GRAY));
         telemetry.addData("Outtake", !outtakeOn ? color("Off", GRAY)
                 : outtakeAtSpeed ? color("At speed", GREEN) : color("Spinning up", YELLOW));
-        telemetry.addData("Outtake RPM", color(Math.round(outtakeRpm) + " / " + (outtakeOn ? Math.round(outtakeTargetRpm) : 0),
+        telemetry.addData("Outtake RPM", color(Math.round(outtakeRpm) + " / " + (outtakeOn ? Math.round(OUTTAKE_RPM.value) : 0),
                 !outtakeOn ? GRAY : outtakeAtSpeed ? GREEN : YELLOW));
-        telemetry.addData("Gate", gateOpen ? color("Open", GREEN) : color("Closed", RED));
-        telemetry.addData("Intake", intakePower > 0 ? color("On (" + intakePower + ")", GREEN) : color("Off", GRAY));
-        telemetry.addData("Drive mode", !fieldCentric ? color("Robot-centric", WHITE)
-                : poseValid ? color("Field-centric", BLUE) : color("Field-centric (no Pinpoint, using robot)", RED));
-        telemetry.addData("Slow mode", slowMode ? color("On", YELLOW) : color("Off", GRAY));
-        telemetry.addData("Brake hold", braking ? color("Holding", ORANGE) : color("Off", GRAY));
-        telemetry.addData("Aim", aiming ? color("Turning to (" + aimTarget[0] + ", " + aimTarget[1] + ")", YELLOW)
-                : color("Off", GRAY));
-        telemetry.addData("Pinpoint", color(pinpoint.getDeviceStatus().toString(), pinpointReady ? GREEN : RED));
-        telemetry.addData("Pose (in, in, deg)", String.format("%.1f, %.1f, %.1f",
-                pose.x(), pose.y(), Math.toDegrees(pose.heading())));
-        telemetry.addData("Field zero heading", Math.round(Math.toDegrees(fieldZeroHeading)) + " deg");
+        if (!menuOpen) {
+            boolean slowMode = gamepad1.left_bumper && !gamepad1.back;
+            boolean pinpointReady = pinpoint.getDeviceStatus() == GoBildaPinpointDriver.DeviceStatus.READY;
+            telemetry.addData("Gate", gateOpen ? color("Open", GREEN) : color("Closed", RED));
+            telemetry.addData("Intake", intakePower > 0 ? color("On (" + intakePower + ")", GREEN) : color("Off", GRAY));
+            telemetry.addData("Drive mode", !fieldCentric ? color("Robot-centric", WHITE)
+                    : poseValid ? color("Field-centric", BLUE) : color("Field-centric (no Pinpoint, using robot)", RED));
+            telemetry.addData("Slow mode", slowMode ? color("On (" + SLOW_PERCENT.display() + ")", YELLOW) : color("Off", GRAY));
+            telemetry.addData("Brake hold", braking == null ? color("Off", GRAY) : color(braking, ORANGE));
+            telemetry.addData("Aim", aiming ? color("Turning to (" + aimTarget[0] + ", " + aimTarget[1] + ")", YELLOW)
+                    : color("Off", GRAY));
+            telemetry.addData("Pinpoint", color(pinpoint.getDeviceStatus().toString(), pinpointReady ? GREEN : RED));
+            telemetry.addData("Pose (in, in, deg)", String.format("%.1f, %.1f, %.1f",
+                    pose.x(), pose.y(), Math.toDegrees(pose.heading())));
+            telemetry.addData("Field zero heading", Math.round(Math.toDegrees(fieldZeroHeading)) + " deg");
+            telemetry.addLine(color("Guide button (either controller): settings menu", GRAY));
+        }
         telemetry.update();
+    }
+
+    private void updateMechanismControls(Pad pad) {
+        boolean back = pad.held(Button.BACK);
+        // Back+bumpers trim outtake speed; they don't toggle the gate or slow mode.
+        if (back && pad.pressed(Button.RIGHT_BUMPER)) OUTTAKE_RPM.adjust(1);
+        if (back && pad.pressed(Button.LEFT_BUMPER)) OUTTAKE_RPM.adjust(-1);
+        if (pad.pressed(Button.Y)) outtakeEnabled = !outtakeEnabled;
+        if (pad.pressed(Button.B) && shotState == ShotState.IDLE) startShot();
+        if (pad.pressed(Button.A) && !back && shotState != ShotState.IDLE) endShot();
+        if (pad.pressed(Button.RIGHT_BUMPER) && !back && shotState == ShotState.IDLE) setGate(!gateOpen);
+        if (pad.pressed(Button.LEFT_TRIGGER)) intakeToggled = !intakeToggled;
+    }
+
+    private void updateMenu(Pad pad) {
+        if (pad.pressed(Button.GUIDE)) {
+            menuOpen = !menuOpen;
+            menuMessage = "";
+        }
+        if (!menuOpen) return;
+        if (pad.pressed(Button.DPAD_UP)) menuIndex = (menuIndex + MENU_SIZE - 1) % MENU_SIZE;
+        if (pad.pressed(Button.DPAD_DOWN)) menuIndex = (menuIndex + 1) % MENU_SIZE;
+        if (menuIndex < SETTINGS.length) {
+            if (pad.pressed(Button.DPAD_LEFT)) SETTINGS[menuIndex].adjust(-1);
+            if (pad.pressed(Button.DPAD_RIGHT)) SETTINGS[menuIndex].adjust(1);
+        } else if (pad.pressed(Button.DPAD_RIGHT)) {
+            runAction(menuIndex - SETTINGS.length);
+        }
+    }
+
+    private void runAction(int action) {
+        switch (action) {
+            case 0:
+                localizer.setPose(PracticeAuto.END_POSE);
+                pose = PracticeAuto.END_POSE;
+                aiming = false;
+                menuMessage = "Pose reset to " + PracticeAuto.END_POSE;
+                break;
+            case 1:
+                for (Setting setting : SETTINGS) setting.value = setting.defaultValue;
+                menuMessage = "Defaults restored";
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void addMenuTelemetry() {
+        telemetry.addLine(color("SETTINGS", BLUE) + color("  up/down select, left/right change, guide closes", GRAY));
+        for (int i = 0; i < MENU_SIZE; i++) {
+            boolean selected = i == menuIndex;
+            String line;
+            if (i < SETTINGS.length) {
+                Setting setting = SETTINGS[i];
+                boolean changed = Math.abs(setting.value - setting.defaultValue) > 1e-9;
+                line = setting.name + ": " + setting.display() + (changed ? " *" : "");
+            } else {
+                line = ACTIONS[i - SETTINGS.length] + " (press right)";
+            }
+            telemetry.addLine(selected ? color("&gt; " + line, YELLOW) : color("&nbsp;&nbsp;" + line, WHITE));
+        }
+        if (!menuMessage.isEmpty()) telemetry.addLine(color(menuMessage, GREEN));
+        telemetry.addLine("");
     }
 
     private void startShot() {
@@ -243,32 +368,34 @@ public class PracticeTeleop extends OpMode {
     private void endShot() {
         setGate(false);
         stableSince = Double.NaN;
+        holdPose = null;
         shotState = ShotState.IDLE;
     }
 
-    private void updateShot(double now, double outtakeRpm) {
+    private void updateShot(double now, double outtakeRpm, boolean poseValid) {
         switch (shotState) {
             case SPINNING_UP:
-                if (Math.abs(outtakeRpm - outtakeTargetRpm) > OUTTAKE_TOLERANCE_RPM) {
+                if (Math.abs(outtakeRpm - OUTTAKE_RPM.value) > OUTTAKE_TOLERANCE_RPM) {
                     stableSince = Double.NaN;
                 } else if (Double.isNaN(stableSince)) {
                     stableSince = now;
                 } else if (now - stableSince >= OUTTAKE_STABLE_SECONDS) {
                     setGate(true);
                     feedStartedAt = now;
+                    holdPose = poseValid ? pose : null;
                     shotState = ShotState.FEEDING;
                 }
                 break;
             case FEEDING:
-                if (now - feedStartedAt >= FEED_SECONDS) endShot();
+                if (now - feedStartedAt >= FEED_SECONDS.value) endShot();
                 break;
             default:
                 break;
         }
     }
 
-    /** Returns true when the drive is holding a brake instead of following the sticks. */
-    private boolean drive(boolean holdBrake, Pose pose, boolean poseValid) {
+    /** Drives from the sticks; returns a brake-hold description when holding instead, otherwise null. */
+    private String drive(boolean holdBrake, boolean poseValid) {
         double rawForward = -gamepad1.left_stick_y, rawStrafe = gamepad1.left_stick_x, rawTurn = gamepad1.right_stick_x;
         // Driver turning cancels auto-aim.
         if (Math.abs(rawTurn) > DRIVE_OVERRIDE_DEADBAND) aiming = false;
@@ -282,7 +409,7 @@ public class PracticeTeleop extends OpMode {
                 aiming = false;
             } else {
                 // Pedro heading is counter-clockwise positive; positive turn power spins clockwise.
-                aimTurn = -Math.max(-AIM_MAX_TURN, Math.min(AIM_MAX_TURN, error * AIM_KP));
+                aimTurn = -Math.max(-AIM_SPEED.value, Math.min(AIM_SPEED.value, error * AIM_KP));
             }
         }
 
@@ -290,11 +417,24 @@ public class PracticeTeleop extends OpMode {
                 || Math.abs(rawStrafe) > DRIVE_OVERRIDE_DEADBAND
                 || Math.abs(rawTurn) > DRIVE_OVERRIDE_DEADBAND;
         if (holdBrake && !driverInput && !aiming) {
-            for (DcMotorEx motor : new DcMotorEx[]{fL, bL, fR, bR}) setPower(motor, 0);
-            return true;
+            if (BRAKE_POWER.value <= 0 || holdPose == null || !poseValid) {
+                setDrive(0, 0, 0, 1);
+                return "Motor brake";
+            }
+            // Push back toward where the robot was when feeding started.
+            double ex = holdPose.x() - pose.x(), ey = holdPose.y() - pose.y();
+            double heading = pose.heading();
+            double cos = Math.cos(heading), sin = Math.sin(heading);
+            double forward = (ex * cos + ey * sin) * HOLD_KP_TRANSLATION;
+            double strafe = (ex * sin - ey * cos) * HOLD_KP_TRANSLATION;
+            double turn = -AngleUnit.normalizeRadians(holdPose.heading() - heading) * HOLD_KP_HEADING;
+            setDrive(forward, strafe, turn, BRAKE_POWER.value);
+            return "Holding position";
         }
+        // Driver took over mid-feed: hold the new spot if they let go again.
+        if (holdBrake && driverInput && poseValid) holdPose = pose;
 
-        double scale = gamepad1.left_bumper && !gamepad1.back ? SLOW_MODE_SCALE : 1;
+        double scale = gamepad1.left_bumper && !gamepad1.back ? SLOW_PERCENT.value / 100 : 1;
         double forward = cube(rawForward) * scale;
         double strafe = cube(rawStrafe) * scale;
         if (fieldCentric && poseValid) {
@@ -307,18 +447,23 @@ public class PracticeTeleop extends OpMode {
             strafe = robotStrafe;
         }
         double turn = aiming ? aimTurn : cube(rawTurn) * scale;
+        setDrive(forward, strafe, turn, 1);
+        return null;
+    }
 
+    /** Mecanum mix; wheel powers are scaled down together so none exceeds {@code limit}. */
+    private void setDrive(double forward, double strafe, double turn, double limit) {
         double fLPower = forward + strafe + turn;
         double bLPower = forward - strafe + turn;
         double fRPower = forward - strafe - turn;
         double bRPower = forward + strafe - turn;
-        double max = Math.max(1, Math.max(Math.max(Math.abs(fLPower), Math.abs(bLPower)),
-                Math.max(Math.abs(fRPower), Math.abs(bRPower))));
-        setPower(fL, fLPower / max);
-        setPower(bL, bLPower / max);
-        setPower(fR, fRPower / max);
-        setPower(bR, bRPower / max);
-        return false;
+        double max = Math.max(Math.max(Math.abs(fLPower), Math.abs(bLPower)),
+                Math.max(Math.abs(fRPower), Math.abs(bRPower)));
+        double divisor = Math.max(1, max / limit);
+        setPower(fL, fLPower / divisor);
+        setPower(bL, bLPower / divisor);
+        setPower(fR, fRPower / divisor);
+        setPower(bR, bRPower / divisor);
     }
 
     private static String color(String text, String hex) {

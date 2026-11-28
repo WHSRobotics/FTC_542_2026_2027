@@ -34,7 +34,9 @@ public class PracticeAuto extends OpMode {
 
     // Poses from the Pedro path factory.
     private static final PoseFactory poses = PoseFactory.degrees();
-    private final Pose start = poses.of(51.471, 9.0992, 270);
+    // DevTeleop uses this to set the ideal shooting distance.
+    public static final Pose START_POSE = poses.of(51.471, 9.0992, 270);
+    private final Pose start = START_POSE;
     private final Pose point1 = poses.of(35.7386, 35.0449, 90);
     // PracticeTeleop starts from here.
     public static final Pose END_POSE = poses.of(9.319, 95.1442, 90);

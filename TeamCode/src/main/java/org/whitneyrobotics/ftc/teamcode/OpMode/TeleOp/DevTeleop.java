@@ -42,6 +42,8 @@ public class DevTeleop extends OpMode {
     private static final double[][] SHOOT_TARGETS = {{58, 61}, {58, 87}};
     private static final double AIM_KP = 1.2;
     private static final double AIM_TOLERANCE_RADIANS = Math.toRadians(2);
+    /** Holding X longer than this keeps tracking the goal until release; a quicker tap turns once and stops. */
+    private static final double AIM_HOLD_SECONDS = 0.3;
 
     /** The edge of a goal the robot shoots at; the robot must be on the side the face points toward. */
     private static final class Goal {
@@ -112,7 +114,7 @@ public class DevTeleop extends OpMode {
     private static final Setting INTAKE_POWER = new Setting("Intake power", "", 0.7, 0, 1, 0.05);
     private static final Setting FEED_POWER = new Setting("Feed power", "", 0.45, 0, 1, 0.05);
     private static final Setting FEED_SECONDS = new Setting("Feed time", " s", 3, 0.5, 10, 0.5);
-    private static final Setting OUTTAKE_RPM = new Setting("Outtake RPM", "", 2750, 0, 6000, 20);
+    private static final Setting OUTTAKE_RPM = new Setting("Outtake RPM", "", 3100, 0, 6000, 20);
     private static final Setting RUMBLE_STRENGTH = new Setting("Range rumble strength", "", 0.5, 0, 1, 0.05);
     private static final Setting SHOT_DISTANCE = new Setting("Ideal shot distance", " in",
             Math.round(IDEAL_SHOT_DISTANCE), 10, 100, 1);
@@ -167,12 +169,14 @@ public class DevTeleop extends OpMode {
     private double stableSince = Double.NaN;
     private double feedStartedAt;
     private Pose holdPose;
+    private boolean wasFeeding;
     private boolean outtakeEnabled;
     private boolean gateOpen;
     private boolean intakeToggled;
     private PinpointLocalizer localizer;
     private GoBildaPinpointDriver pinpoint;
-    private boolean aiming;
+    private boolean aiming, holdAiming;
+    private double aimPressedAt;
     private boolean fieldCentric;
     private double fieldZeroHeading;
     private boolean backComboUsed;
@@ -255,7 +259,7 @@ public class DevTeleop extends OpMode {
         driver.update(gamepad1);
         operator.update(gamepad2);
         boolean aimPressed = driver.pressed(Button.X);
-        if (fieldCentric || aiming || shotState != ShotState.IDLE || aimPressed || now >= nextPoseRead) {
+        if (fieldCentric || aiming || shotState != ShotState.IDLE || wasFeeding || aimPressed || now >= nextPoseRead) {
             localizer.update();
             pose = localizer.pose();
             nextPoseRead = now + IDLE_POSE_READ_SECONDS;
@@ -264,7 +268,18 @@ public class DevTeleop extends OpMode {
                 && Double.isFinite(pose.x()) && Double.isFinite(pose.y()) && Double.isFinite(pose.heading());
 
         // Drive-only controls stay on driver 1: auto-aim, field-centric toggle and re-zero.
+        if (aimPressed) aimPressedAt = now;
         if (aimPressed && poseValid) {
+            aimTarget = closestTarget(pose);
+            aiming = true;
+        }
+        if (driver.held(Button.X) && now - aimPressedAt >= AIM_HOLD_SECONDS) holdAiming = true;
+        if (driver.released(Button.X) && holdAiming) {
+            holdAiming = false;
+            aiming = false;
+        }
+        // While held, keep tracking the closest goal every loop; the turn stick still wins while it's moved.
+        if (holdAiming && poseValid) {
             aimTarget = closestTarget(pose);
             aiming = true;
         }
@@ -300,7 +315,12 @@ public class DevTeleop extends OpMode {
             lastOuttakeCommand = outtakeCommand;
         }
 
-        String braking = drive(shotState == ShotState.FEEDING, poseValid);
+        // Hold position only while balls are going into a running outtake (B sequence, or gate open + intake
+        // with the outtake on), never for plain LT intaking with the gate closed.
+        boolean feeding = shotState == ShotState.FEEDING || (outtakeOn && gateOpen && intakePower > 0);
+        if (feeding && !wasFeeding && shotState != ShotState.FEEDING) holdPose = poseValid ? pose : null;
+        wasFeeding = feeding;
+        String braking = drive(feeding, poseValid);
         updateRangeRumble(now, poseValid);
 
         boolean outtakeAtSpeed = outtakeOn && Math.abs(outtakeRpm - OUTTAKE_RPM.value) <= OUTTAKE_TOLERANCE_RPM;
@@ -323,7 +343,8 @@ public class DevTeleop extends OpMode {
                     : poseValid ? color("Field-centric", BLUE) : color("Field-centric (no Pinpoint, using robot)", RED));
             telemetry.addData("Slow mode", slowMode ? color("On (" + SLOW_PERCENT.display() + ")", YELLOW) : color("Off", GRAY));
             telemetry.addData("Brake hold", braking == null ? color("Off", GRAY) : color(braking, ORANGE));
-            telemetry.addData("Aim", aiming ? color("Turning to (" + aimTarget[0] + ", " + aimTarget[1] + ")", YELLOW)
+            telemetry.addData("Aim", aiming ? color((holdAiming ? "Tracking (" : "Turning to (")
+                            + aimTarget[0] + ", " + aimTarget[1] + ")", holdAiming ? BLUE : YELLOW)
                     : color("Off", GRAY));
             telemetry.addData("Pinpoint", color(pinpoint.getDeviceStatus().toString(), pinpointReady ? GREEN : RED));
             telemetry.addData("Pose (in, in, deg)", String.format("%.1f, %.1f, %.1f",
@@ -497,7 +518,8 @@ public class DevTeleop extends OpMode {
             double toTarget = Math.atan2(aimTarget[1] - pose.y(), aimTarget[0] - pose.x());
             double error = AngleUnit.normalizeRadians(toTarget + Math.PI - pose.heading());
             if (Math.abs(error) < AIM_TOLERANCE_RADIANS) {
-                aiming = false;
+                // A tap finishes once lined up; a hold stays on and corrects as the robot moves.
+                if (!holdAiming) aiming = false;
             } else {
                 // Pedro heading is counter-clockwise positive; positive turn power spins clockwise.
                 aimTurn = -Math.max(-AIM_SPEED.value, Math.min(AIM_SPEED.value, error * AIM_KP));

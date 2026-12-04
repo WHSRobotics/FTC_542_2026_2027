@@ -21,7 +21,7 @@ import org.whitneyrobotics.ftc.teamcode.pedro.Constants;
 public class PracticeAuto extends OpMode {
     // Same outtake tuning and shot timing as PracticeTeleop.
     private static final PIDFCoefficients OUTTAKE_PIDF = new PIDFCoefficients(60, 0.04, 0, 14.4);
-    private static final double OUTTAKE_TARGET_RPM = 2750;
+    private static final double OUTTAKE_TARGET_RPM = 3100;
     private static final double OUTTAKE_TICKS_PER_REV = 28;
     private static final double OUTTAKE_TOLERANCE_RPM = 75;
     private static final double OUTTAKE_STABLE_SECONDS = 0.3;

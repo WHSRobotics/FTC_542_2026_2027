@@ -87,7 +87,7 @@ public class PracticeTeleop extends OpMode {
     private static final Setting INTAKE_POWER = new Setting("Intake power", "", 0.7, 0, 1, 0.05);
     private static final Setting FEED_POWER = new Setting("Feed power", "", 0.45, 0, 1, 0.05);
     private static final Setting FEED_SECONDS = new Setting("Feed time", " s", 3, 0.5, 10, 0.5);
-    private static final Setting OUTTAKE_RPM = new Setting("Outtake RPM", "", 2750, 0, 6000, 20);
+    private static final Setting OUTTAKE_RPM = new Setting("Outtake RPM", "", 3100, 0, 6000, 20);
     private static final Setting[] SETTINGS = {
             SLOW_PERCENT, BRAKE_POWER, AIM_SPEED, INTAKE_POWER, FEED_POWER, FEED_SECONDS, OUTTAKE_RPM};
     private static final String[] ACTIONS = {"Reset pose to auto end", "Restore defaults"};
@@ -136,6 +136,7 @@ public class PracticeTeleop extends OpMode {
     private double stableSince = Double.NaN;
     private double feedStartedAt;
     private Pose holdPose;
+    private boolean wasFeeding;
     private boolean outtakeEnabled;
     private boolean gateOpen;
     private boolean intakeToggled;
@@ -219,7 +220,7 @@ public class PracticeTeleop extends OpMode {
         driver.update(gamepad1);
         operator.update(gamepad2);
         boolean aimPressed = driver.pressed(Button.X);
-        if (fieldCentric || aiming || shotState != ShotState.IDLE || aimPressed || now >= nextPoseRead) {
+        if (fieldCentric || aiming || shotState != ShotState.IDLE || wasFeeding || aimPressed || now >= nextPoseRead) {
             localizer.update();
             pose = localizer.pose();
             nextPoseRead = now + IDLE_POSE_READ_SECONDS;
@@ -264,7 +265,12 @@ public class PracticeTeleop extends OpMode {
             lastOuttakeCommand = outtakeCommand;
         }
 
-        String braking = drive(shotState == ShotState.FEEDING, poseValid);
+        // Hold position only while balls are going into a running outtake (B sequence, or gate open + intake
+        // with the outtake on), never for plain LT intaking with the gate closed.
+        boolean feeding = shotState == ShotState.FEEDING || (outtakeOn && gateOpen && intakePower > 0);
+        if (feeding && !wasFeeding && shotState != ShotState.FEEDING) holdPose = poseValid ? pose : null;
+        wasFeeding = feeding;
+        String braking = drive(feeding, poseValid);
 
         boolean outtakeAtSpeed = outtakeOn && Math.abs(outtakeRpm - OUTTAKE_RPM.value) <= OUTTAKE_TOLERANCE_RPM;
         if (menuOpen) addMenuTelemetry();
